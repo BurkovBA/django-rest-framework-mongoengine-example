@@ -72,8 +72,7 @@ class HybridRouter(routers.DefaultRouter):
                 for api_view_key in api_view_urls.keys():
                     # originally was: reverse(api_view_urls[api_view_key].name, request=request, format=format)
                     namespace = request.resolver_match.namespace
-                    if namespace:
-                        url_name = namespace + ":" + api_view_key
+                    url_name = namespace + ":" + api_view_key if namespace else api_view_key
                     try:
                         ret[api_view_key] = reverse(
                             url_name,
