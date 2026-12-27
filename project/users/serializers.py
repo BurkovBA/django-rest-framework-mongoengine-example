@@ -1,5 +1,5 @@
 from django.contrib.auth import authenticate
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 
 from rest_framework import serializers
 from rest_framework_mongoengine.serializers import DocumentSerializer
@@ -18,14 +18,8 @@ class AuthTokenSerializer(serializers.Serializer):
         if username and password:
             user = authenticate(username=username, password=password)
 
-            if user:
-                # From Django 1.10 onwards the `authenticate` call simply
-                # returns `None` for is_active=False users.
-                # (Assuming the default `ModelBackend` authentication backend.)
-                if not user.is_active:
-                    msg = _('User account is disabled.')
-                    raise serializers.ValidationError(msg)
-            else:
+            # MongoBackend returns None for inactive users, too
+            if not user:
                 msg = _('Unable to log in with provided credentials.')
                 raise serializers.ValidationError(msg)
         else:
@@ -41,4 +35,5 @@ class UserSerializer(DocumentSerializer):
 
     class Meta:
         model = User
-        fields = '__all__'
+        # Never use '__all__' here: it would expose password hashes and permissions.
+        fields = ('id', 'username', 'email', 'name')

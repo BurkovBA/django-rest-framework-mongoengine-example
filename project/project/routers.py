@@ -1,6 +1,6 @@
 from collections import OrderedDict
 
-from django.core.urlresolvers import NoReverseMatch
+from django.urls import NoReverseMatch
 
 from rest_framework import routers, views, response
 from rest_framework.reverse import reverse
@@ -32,7 +32,7 @@ class HybridRouter(routers.DefaultRouter):
             urls.append(self._api_view_urls[api_view_key])
         return urls
 
-    def get_api_root_view(self):
+    def get_api_root_view(self, api_urls=None):
         # callgraph:
         # HybridRouter.get_urls
         # DefaultRouter.get_urls

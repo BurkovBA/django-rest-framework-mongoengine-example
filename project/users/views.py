@@ -1,7 +1,7 @@
 from rest_framework import views, mixins, permissions, exceptions
 from rest_framework.response import Response
 from rest_framework_mongoengine import viewsets
-from rest_framework import parsers, renderers
+from rest_framework.throttling import ScopedRateThrottle
 
 from users.serializers import *
 from users.models import *
@@ -23,7 +23,9 @@ class UserViewSet(mixins.ListModelMixin,
 
 
 class ObtainAuthToken(views.APIView):
-    throttle_classes = ()
+    # limits password guessing; the rate is set in settings.REST_FRAMEWORK
+    throttle_classes = (ScopedRateThrottle, )
+    throttle_scope = 'auth'
     permission_classes = ()
     authentication_classes = (TokenAuthentication, )
     # parser_classes = (parsers.FormParser, parsers.MultiPartParser, parsers.JSONParser,)
@@ -34,7 +36,7 @@ class ObtainAuthToken(views.APIView):
         serializer = self.serializer_class(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.validated_data['user']
-        token, created = Token.objects.get_or_create(user=user)
+        token = Token.objects(user=user).first() or Token(user=user).save()
         return Response({'token': token.key})
 
 
