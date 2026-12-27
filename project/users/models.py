@@ -1,32 +1,46 @@
-import datetime
 import binascii
 import os
 
-from django.db import models
 from django.utils import timezone
-from django.utils.encoding import python_2_unicode_compatible
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
+from django.contrib.auth import get_backends
 from django.contrib.auth.hashers import check_password, make_password
-from django.contrib.auth.models import _user_has_perm, _user_get_all_permissions, _user_has_module_perms
+from django.contrib.auth.models import _user_get_permissions, _user_has_module_perms, _user_has_perm
 
 import mongoengine
-from mongoengine.django import auth
-from mongoengine import fields, Document, ImproperlyConfigured
+from mongoengine import fields, Document, NotUniqueError
+
+
+class ContentType(Document):
+    """
+    Same schema and collection as the former mongoengine.django.auth.ContentType.
+    """
+    name = fields.StringField(max_length=100)
+    app_label = fields.StringField(max_length=100)
+    model = fields.StringField(max_length=100, unique_with='app_label')
+
+    def __str__(self):
+        return self.name
+
+
+class Permission(Document):
+    """
+    Same schema and collection as the former mongoengine.django.auth.Permission.
+    """
+    name = fields.StringField(max_length=50)
+    content_type = fields.ReferenceField(ContentType)
+    codename = fields.StringField(max_length=100)
+
+    def __str__(self):
+        return self.name
 
 
 class User(Document):
     """
-    VERSION ISSUES:
+    User document, compatible with the parts of Django's user API that we need.
 
-    In Mongoengine <= 0.9 there is a mongoengine.django subpackage, which
-    implements mongoengine User document and its integration with django
-    authentication system.
-
-    In Mongoengine >= 0.10 mongoengine.django was extracted from Mongoengine
-    codebase and moved into a separate repository - django-mongoengine. That
-    repository contains an AbstractBaseUser class, so that you can just
-    inherit your User model from it, instead of copy-pasting the following
-    200 lines of boilerplate code from mongoengine.django.auth.User.
+    Mongoengine >= 0.10 no longer ships the mongoengine.django subpackage, so the
+    documents and the authentication backend (see users.backends) live in this app.
     """
     id = fields.IntField(primary_key=True)
     username = fields.StringField(required=True)
@@ -42,7 +56,7 @@ class User(Document):
     )
 
     # the following DjangoORM-like fields are defined
-    # just like in mongoengine.django.auth.User
+    # just like in django.contrib.auth.models.User
     is_staff = fields.BooleanField(default=False)
     is_active = fields.BooleanField(default=True)
     is_superuser = fields.BooleanField(default=False)
@@ -50,7 +64,7 @@ class User(Document):
     last_login = fields.DateTimeField(default=timezone.now, verbose_name=_('last login'))
     date_joined = fields.DateTimeField(default=timezone.now, verbose_name=_('date joined'))
     user_permissions = fields.ListField(
-        fields.ReferenceField(auth.Permission),
+        fields.ReferenceField(Permission),
         verbose_name=_('user permissions'),
         help_text=_('Permissions for the user.')
     )
@@ -67,19 +81,18 @@ class User(Document):
     def get_full_name(self):
         return self.username
 
-    def __unicode__(self):
-        return self.username
-
+    @property
     def is_anonymous(self):
         return False
 
+    @property
     def is_authenticated(self):
         return True
 
     def set_password(self, raw_password):
         """
         Sets the user's password - always use this rather than directly
-        assigning to :attr:`~mongoengine.django.auth.User.password` as the
+        assigning to :attr:`password` as the
         password is hashed before storage.
         """
         self.password = make_password(raw_password)
@@ -90,18 +103,19 @@ class User(Document):
         """
         Checks the user's password against a provided password - always use
         this rather than directly comparing to
-        :attr:`~mongoengine.django.auth.User.password` as the password is
+        the :attr:`password` attribute as the password is
         hashed before storage.
         """
         return check_password(raw_password, self.password)
 
     @classmethod
-    def create_user(cls, username, password, email=None):
+    def create_user(cls, username, password, email=None, **extra_fields):
         """
         Create (and save) a new user with the given username, password and
-        email address.
+        email address. Unless given, id is the next free integer.
         """
-        now = datetime.datetime.now()
+        if cls.objects(username=username).first():
+            raise NotUniqueError('User "%s" already exists.' % username)
 
         # Normalize the address by lowercasing the domain part of the email
         # address.
@@ -113,10 +127,19 @@ class User(Document):
             else:
                 email = '@'.join([email_name, domain_part.lower()])
 
-        user = cls(username=username, email=email, date_joined=now)
-        user.set_password(password)
-        user.save()
-        return user
+        user = cls(username=username, email=email, password=make_password(password), **extra_fields)
+        if user.id is not None:
+            return user.save(force_insert=True)
+
+        while True:
+            last = cls.objects.order_by('-id').first()
+            user.id = last.id + 1 if last else 1
+            try:
+                # a plain save() would overwrite a user, created with the same id in the meantime
+                return user.save(force_insert=True)
+            except NotUniqueError:
+                if not cls.objects(id=user.id).first():
+                    raise
 
     def get_group_permissions(self, obj=None):
         """
@@ -125,13 +148,13 @@ class User(Document):
         is passed in, only permissions matching this object are returned.
         """
         permissions = set()
-        for backend in auth.get_backends():
+        for backend in get_backends():
             if hasattr(backend, "get_group_permissions"):
                 permissions.update(backend.get_group_permissions(self, obj))
         return permissions
 
     def get_all_permissions(self, obj=None):
-        return _user_get_all_permissions(self, obj)
+        return _user_get_permissions(self, obj, "all")
 
     def has_perm(self, perm, obj=None):
         """
@@ -165,37 +188,7 @@ class User(Document):
         from django.core.mail import send_mail
         send_mail(subject, message, from_email, [self.email])
 
-    def get_profile(self):
-        """
-        Returns site-specific profile for this user. Raises
-        SiteProfileNotAvailable if this site does not allow profiles.
-        """
-        if not hasattr(self, '_profile_cache'):
-            from django.conf import settings
-            if not getattr(settings, 'AUTH_PROFILE_MODULE', False):
-                raise auth.SiteProfileNotAvailable('You need to set AUTH_PROFILE_MO'
-                                              'DULE in your project settings')
-            try:
-                app_label, model_name = settings.AUTH_PROFILE_MODULE.split('.')
-            except ValueError:
-                raise auth.SiteProfileNotAvailable('app_label and model_name should'
-                        ' be separated by a dot in the AUTH_PROFILE_MODULE set'
-                        'ting')
 
-            try:
-                model = models.get_model(app_label, model_name)
-                if model is None:
-                    raise auth.SiteProfileNotAvailable('Unable to load the profile '
-                        'model, check AUTH_PROFILE_MODULE in your project sett'
-                        'ings')
-                self._profile_cache = model._default_manager.using(self._state.db).get(user__id__exact=self.id)
-                self._profile_cache.user = self
-            except (ImportError, ImproperlyConfigured):
-                raise auth.SiteProfileNotAvailable
-        return self._profile_cache
-
-
-@python_2_unicode_compatible
 class Token(Document):
     """
     This is a mongoengine adaptation of DRF's default Token.

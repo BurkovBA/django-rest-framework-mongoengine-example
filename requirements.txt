@@ -1,5 +1,5 @@
-django==1.9
-djangorestframework==3.3.3
-mongoengine==0.9
-pymongo==2.7
-django-rest-framework-mongoengine
+django==5.2.20
+djangorestframework==3.18.3
+mongoengine==0.29.3
+pymongo==4.20.3
+django-rest-framework-mongoengine==3.4.1
