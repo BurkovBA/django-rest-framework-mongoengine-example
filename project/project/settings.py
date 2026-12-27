@@ -45,6 +45,8 @@ ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]')
 # Application definition
 
 INSTALLED_APPS = [
+    # goes before django.contrib.auth to override its createsuperuser command
+    'users',
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
@@ -53,7 +55,6 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_mongoengine',
     'app',
-    'users'
 ]
 
 MIDDLEWARE = [

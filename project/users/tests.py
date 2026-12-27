@@ -1,4 +1,11 @@
+import os
+from io import StringIO
+from unittest import mock
+
 from django.core.cache import cache
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from mongoengine import NotUniqueError
 from rest_framework.test import APIClient, APITestCase
 from rest_framework import status
 from rest_framework.reverse import reverse
@@ -174,3 +181,78 @@ class UserPermissionsTestCase(APITestCase):
 
         user.is_superuser = True
         self.assertTrue(user.has_perm("app.change_tool"))
+
+
+class CreateUserTestCase(APITestCase):
+    def setUp(self):
+        cache.clear()  # throttling counters
+
+    def doCleanups(self):
+        User.drop_collection()
+        Token.drop_collection()
+
+    def run_command(self, *args, password="correct horse battery", **kwargs):
+        with mock.patch.dict(os.environ, {"DJANGO_USER_PASSWORD": password}):
+            call_command(*args, stdout=StringIO(), **kwargs)
+
+    def test_ids_are_generated(self):
+        self.assertEqual(User.create_user("first", "foobar").id, 1)
+        create_user()  # has id=10
+        self.assertEqual(User.create_user("second", "foobar").id, 11)
+
+    def test_existing_users_are_not_overwritten(self):
+        create_user()
+
+        with self.assertRaises(NotUniqueError):
+            User.create_user("user@example.com", "foobar")
+        with self.assertRaises(NotUniqueError):
+            User.create_user("other", "foobar", id=10)
+
+        self.assertEqual(User.objects.get().username, "user@example.com")
+
+    def test_id_taken_in_the_meantime(self):
+        create_user()  # has id=10
+        original_save, attempts = User.save, []
+
+        def save(user, *args, **kwargs):
+            if not attempts:
+                original_save(User(id=user.id, username="faster"))
+            attempts.append(user.id)
+            return original_save(user, *args, **kwargs)
+
+        with mock.patch.object(User, "save", save):
+            User.create_user("slower", "foobar")
+
+        self.assertEqual(attempts, [11, 12])
+        self.assertEqual(User.objects.get(id=11).username, "faster")
+        self.assertEqual(User.objects.get(id=12).username, "slower")
+
+    def test_createuser_can_log_in(self):
+        self.run_command("createuser", "martin", email="martin@EXAMPLE.com", name="Martin Taylor")
+
+        user = User.objects.get()
+        self.assertEqual((user.email, user.name), ("martin@example.com", "Martin Taylor"))
+        self.assertFalse(user.is_staff or user.is_superuser)
+        response = APIClient().post(
+            reverse("api:auth"), {"username": "martin", "password": "correct horse battery"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_createsuperuser(self):
+        self.run_command("createsuperuser", "admin")
+
+        user = User.objects.get()
+        self.assertTrue(user.is_staff and user.is_superuser)
+
+    def test_invalid_input(self):
+        self.run_command("createuser", "martin")
+
+        with self.assertRaisesMessage(CommandError, "already exists"):
+            self.run_command("createuser", "martin")
+        with self.assertRaisesMessage(CommandError, "too common"):
+            self.run_command("createuser", "other", password="password")
+        with self.assertRaisesMessage(CommandError, "too similar to the username"):
+            self.run_command("createuser", "wolfeschlegel", password="wolfeschlegel1")
+        with self.assertRaisesMessage(CommandError, "email"):
+            self.run_command("createuser", "other", email="nonsense")
+
+        self.assertEqual(User.objects.count(), 1)

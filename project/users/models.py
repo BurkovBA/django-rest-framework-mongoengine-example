@@ -8,7 +8,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import _user_get_permissions, _user_has_module_perms, _user_has_perm
 
 import mongoengine
-from mongoengine import fields, Document
+from mongoengine import fields, Document, NotUniqueError
 
 
 class ContentType(Document):
@@ -109,12 +109,13 @@ class User(Document):
         return check_password(raw_password, self.password)
 
     @classmethod
-    def create_user(cls, username, password, email=None):
+    def create_user(cls, username, password, email=None, **extra_fields):
         """
         Create (and save) a new user with the given username, password and
-        email address.
+        email address. Unless given, id is the next free integer.
         """
-        now = timezone.now()
+        if cls.objects(username=username).first():
+            raise NotUniqueError('User "%s" already exists.' % username)
 
         # Normalize the address by lowercasing the domain part of the email
         # address.
@@ -126,10 +127,19 @@ class User(Document):
             else:
                 email = '@'.join([email_name, domain_part.lower()])
 
-        user = cls(username=username, email=email, date_joined=now)
-        user.set_password(password)
-        user.save()
-        return user
+        user = cls(username=username, email=email, password=make_password(password), **extra_fields)
+        if user.id is not None:
+            return user.save(force_insert=True)
+
+        while True:
+            last = cls.objects.order_by('-id').first()
+            user.id = last.id + 1 if last else 1
+            try:
+                # a plain save() would overwrite a user, created with the same id in the meantime
+                return user.save(force_insert=True)
+            except NotUniqueError:
+                if not cls.objects(id=user.id).first():
+                    raise
 
     def get_group_permissions(self, obj=None):
         """

@@ -15,7 +15,7 @@ In the toplevel directory of the project there is a requirements.txt file with a
 
 You'll also need a working instance of MongoDB, listening on `localhost:27017` - see the [installation instructions](https://www.mongodb.com/docs/manual/installation/).
 
-After that you'll need to create a database in MongoDB, called `project`, where this project's collections will be stored.
+This project's collections are stored in a database, called `project`. You don't need to create it: MongoDB does that, when the first document is saved.
 
 To run this project with django development server, just go to `project` folder and say:
 
@@ -42,9 +42,21 @@ The project is configured with environment variables:
 Access to the API
 -----------------
 
-Anyone can read tools, authors and books, but creating, changing and deleting them requires a token. Users can only be listed with a token. To get one, send `username` and `password` to `/api/auth/` (at most 10 requests per minute from an address), then pass it in a header:
+Anyone can read tools, authors and books, but creating, changing and deleting them requires a token. Users can only be listed with a token.
 
-`Authorization: Token <your token>`
+First create a user (it asks for a password):
+
+`python manage.py createuser martin --email martin@example.com --name "Martin Taylor"`
+
+There's also `python manage.py createsuperuser <username>`. Then log in to get a token (at most 10 requests per minute from an address):
+
+`curl -d "username=martin" --data-urlencode "password=<your password>" http://localhost:8000/api/auth/`
+
+and pass it in a header of each request:
+
+`curl -H "Authorization: Token <your token>" http://localhost:8000/api/user/`
+
+Django admin is not available, because it can't work with users, stored in MongoDB.
 
 Tokens don't expire, so serve the API over HTTPS only.
 
